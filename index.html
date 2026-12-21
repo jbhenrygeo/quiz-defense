@@ -2496,11 +2496,12 @@ const PEER_OPTS=(()=>{ const ps=new URLSearchParams(location.search).get('peerse
   if(ps){ const m=ps.match(/^([\w.-]+)(?::(\d+))?$/); if(m){ o.host=m[1]; o.port=+(m[2]||443); o.path='/'; o.secure=!/^(localhost|127\.0\.0\.1)$/.test(m[1]); } } return o; })();
 
 
+const CHAPTERS=(()=>{ const m=new Map(); QUIZ.forEach(q=>m.set(q.tag,(m.get(q.tag)||0)+1)); return [...m].map(([tag,count])=>({tag,count})); })();
 /* Tirage : répartition équilibrée entre les thèmes (étapes et options), puis ordre sans deux questions du même thème à la suite. */
 function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1); [a[i],a[j]]=[a[j],a[i]]; } return a; }
-function drawQuestions(n, withOptions){
+function drawQuestions(n, chapters){
   const groups=new Map();
-  QUIZ.forEach((q,i)=>{ if(!withOptions && /^Option/.test(q.tag)) return; const k=q.tag; if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(i); });
+  QUIZ.forEach((q,i)=>{ if(!chapters.includes(q.tag)) return; const k=q.tag; if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(i); });
   const pools=shuffle([...groups.values()].map(g=>shuffle(g.slice())));
   n=Math.min(n,pools.reduce((s,g)=>s+g.length,0));
   const picked=new Map(); let count=0;
@@ -2648,10 +2649,16 @@ const Host = {
       el('p',{class:'muted',text:`Questionnaire de fin de parcours : ${QUIZ.length} questions à choix multiples, de l’étape 1 aux options A, B et C. Les apprenants rejoignent avec leur téléphone en flashant le QR code, sans compte ni installation.`}),
       prev && prev.phase!=='end' ? el('div',{class:'row'},el('button',{class:'btn',text:`Reprendre la partie ${prev.code} (question ${Math.min(prev.qi+1,prev.order.length)} sur ${prev.order.length}, ${Object.keys(prev.players).length} joueurs)`,onclick:()=>this.resume(prev)})) : null,
       el('fieldset',{},el('legend',{text:'Questions'}),
-        el('label',{class:'choice'},el('input',{type:'radio',name:'set',value:'rand',checked:true}),el('span',{},'Tirer au hasard ',el('input',{type:'number',id:'sN',min:5,max:QUIZ.length,value:pref.n||20,style:'width:4.5em'}),` questions parmi les ${QUIZ.length}, en variant les thèmes : toutes les étapes sont représentées et deux questions d’une même étape ne se suivent jamais.`)),
-        el('label',{class:'choice',style:'margin-left:1.8rem'},el('input',{type:'checkbox',id:'sOpt',checked:pref.opt!==false}),el('span',{},'Inclure les options A, B et C (réserve, renseignement, Europe et OTAN)')),
-        el('label',{class:'choice'},el('input',{type:'radio',name:'set',value:'all'}),el('span',{},`Toutes les questions, dans l’ordre du questionnaire (${QUIZ.length})`)),
-        el('label',{class:'choice'},el('input',{type:'radio',name:'set',value:'range'}),el('span',{},'De la question ',el('input',{type:'number',id:'sFrom',min:1,max:QUIZ.length,value:1,style:'width:5em'}),' à la question ',el('input',{type:'number',id:'sTo',min:1,max:QUIZ.length,value:QUIZ.length,style:'width:5em'})))
+        el('div',{class:'row',style:'margin-top:.4rem'},el('label',{for:'sN',text:'Nombre de questions'}),el('input',{type:'number',id:'sN',min:1,max:QUIZ.length,value:pref.n||20,style:'width:5em'}),el('span',{id:'sAvail',class:'muted'})),
+        el('p',{style:'margin:.8rem 0 .3rem;font-weight:600',text:'Chapitres couverts'}),
+        el('div',{id:'sChap',style:'display:grid;grid-template-columns:1fr 1fr;gap:.1rem 1.5rem'},
+          ...CHAPTERS.map(c=>el('label',{class:'choice',style:'margin:.2rem 0'},el('input',{type:'checkbox',class:'chap',value:c.tag,checked:!(pref.chap&&!pref.chap.includes(c.tag))}),el('span',{},c.tag,el('span',{class:'muted',text:` (${c.count})`}))))),
+        el('div',{class:'row',style:'margin:.5rem 0'},
+          el('button',{class:'btn ghost',type:'button',style:'font-size:.85rem;padding:.35em .9em',text:'Tout cocher',onclick:()=>{ document.querySelectorAll('.chap').forEach(c=>c.checked=true); this.updAvail(); }}),
+          el('button',{class:'btn ghost',type:'button',style:'font-size:.85rem;padding:.35em .9em',text:'Étapes 1 à 8 seulement',onclick:()=>{ document.querySelectorAll('.chap').forEach(c=>c.checked=/^Étape/.test(c.value)); this.updAvail(); }}),
+          el('button',{class:'btn ghost',type:'button',style:'font-size:.85rem;padding:.35em .9em',text:'Tout décocher',onclick:()=>{ document.querySelectorAll('.chap').forEach(c=>c.checked=false); this.updAvail(); }})),
+        el('label',{class:'choice'},el('input',{type:'radio',name:'set',value:'rand',checked:pref.set!=='all'}),el('span',{},'Tirage au hasard, en variant les thèmes : les questions sont réparties entre les chapitres cochés, et deux questions d’un même chapitre ne se suivent jamais.')),
+        el('label',{class:'choice'},el('input',{type:'radio',name:'set',value:'all',checked:pref.set==='all'}),el('span',{},'Toutes les questions des chapitres cochés, dans l’ordre du questionnaire (le nombre est alors ignoré).'))
       ),
       el('fieldset',{},el('legend',{text:'Temps et points'}),
         el('div',{class:'row'},el('label',{for:'sTime',text:'Temps par question'}),
@@ -2671,24 +2678,26 @@ const Host = {
       el('div',{class:'row'},el('button',{class:'btn big',text:'Ouvrir la salle',onclick:()=>this.create()}))
     );
     m.append(p);
+    p.querySelectorAll('.chap').forEach(c=>c.addEventListener('change',()=>this.updAvail()));
+    this.updAvail();
     p.querySelectorAll('input[name=net]').forEach(r=>r.addEventListener('change',()=>$('#fbRow').classList.toggle('hidden',$('input[name=net]:checked').value!=='fb')));
   },
 
+  chosenChapters(){ return [...document.querySelectorAll('.chap:checked')].map(c=>c.value); },
+  updAvail(){ const ch=this.chosenChapters(); const n=QUIZ.filter(q=>ch.includes(q.tag)).length; const e=$('#sAvail'); if(e) e.textContent=`${n} question${n>1?'s':''} disponible${n>1?'s':''} dans les chapitres cochés`; },
   create(){
-    const set=$('input[name=set]:checked').value;
-    const n=Math.max(5,Math.min(QUIZ.length,Math.round(+$('#sN').value||20))), opt=$('#sOpt').checked;
-    let order=[];
-    if(set==='rand') order=drawQuestions(n,opt);
-    else { let from=1,to=QUIZ.length;
-      if(set==='range'){ from=Math.max(1,Math.min(QUIZ.length,+$('#sFrom').value||1)); to=Math.max(from,Math.min(QUIZ.length,+$('#sTo').value||QUIZ.length)); }
-      for(let i=from-1;i<to;i++) order.push(i); }
+    const set=$('input[name=set]:checked').value, chap=this.chosenChapters();
+    const avail=QUIZ.map((q,i)=>i).filter(i=>chap.includes(QUIZ[i].tag));
+    if(!avail.length){ $('#sErr').textContent='Cochez au moins un chapitre.'; return; }
+    const n=Math.max(1,Math.min(avail.length,Math.round(+$('#sN').value||20)));
+    const order= set==='all' ? avail : drawQuestions(n,chap);
     const net=$('input[name=net]:checked').value, fb=$('#sFb').value.trim(), url=$('#sUrl').value.trim();
     const err=$('#sErr');
     if(!/^https?:\/\//.test(url)){ err.textContent='Indiquez l’adresse publique de la page (elle commence par https://).'; return; }
     if(net==='fb' && !/^https:\/\/[^/]+\.(firebaseio\.com|firebasedatabase\.app)\/?$/.test(fb)){ err.textContent='L’adresse Firebase doit ressembler à https://nom-default-rtdb.europe-west1.firebasedatabase.app'; return; }
     if(net==='peer' && typeof Peer==='undefined'){ err.textContent='Bibliothèque de connexion absente.'; return; }
     const time=+$('#sTime').value, speed=$('#sSpeed').checked;
-    localStorage.setItem('cnesQuizPrefs',JSON.stringify({time,speed,net,fb,url,n,opt}));
+    localStorage.setItem('cnesQuizPrefs',JSON.stringify({time,speed,net,fb,url,n,chap,set}));
     this.g={code:randCode(),net,fb:net==='fb'?fb.replace(/\/+$/,''):'',url:url.split('#')[0],time,speed,order,qi:-1,phase:'lobby',players:{},startedAt:0,created:Date.now()};
     this.save(); this.connect(); this.renderLobby();
   },
